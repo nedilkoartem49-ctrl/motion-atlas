@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Motion Design Showreel 2026 — 1920x1080 @ 60FPS</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #040508;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #out {
+      width: 100vw;
+      height: 100vh;
+      object-fit: contain;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="out" width="1920" height="1080"></canvas>
+  <script type="module">
+    import {
+      FULLSCREEN_VERT,
+      SDF_SCULPTURE_FRAG,
+      AURORA_SHADER_FRAG,
+      COMPOSITE_POST_FRAG,
+    } from './shaders.js';
+    import {
+      W,
+      H,
+      FPS,
+      TOTAL_FRAMES,
+      render2DScene,
+    } from './scenes.js';
+
+    const params = new URLSearchParams(location.search);
+    const isRenderMode = params.get('render') === '1';
+
+    const outCanvas = document.getElementById('out');
+    outCanvas.width = W;
+    outCanvas.height = H;
+
+    const gl = outCanvas.getContext('webgl2', {
+      antialias: false,
+      alpha: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+    });
+
+    if (!gl) {
+      throw new Error('WebGL2 context unavailable');
+    }
+
+    // 2D Art Canvas (rendered crisp on CPU/GPU 2D, uploaded to WebGL texture each frame)
+    const artCanvas = document.createElement('canvas');
+    artCanvas.width = W;
+    artCanvas.height = H;
+    const artCtx = artCanvas.getContext('2d', { alpha: true });
+
+    // Compile shader utility
+    function compileShader(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        const err = gl.getShaderInfoLog(sh);
+        throw new Error(`Shader compile error: ${err}`);
+      }
+      return sh;
+    }
+
+    function createProgram(vsSrc, fsSrc) {
+      const p = gl.createProgram();
+      gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        throw new Error(`Program link error: ${gl.getProgramInfoLog(p)}`);
+      }
+      return p;
+    }
+
+    const progSDF = createProgram(FULLSCREEN_VERT, SDF_SCULPTURE_FRAG);
+    const progAurora = createProgram(FULLSCREEN_VERT, AURORA_SHADER_FRAG);
+    const progPost = createProgram(FULLSCREEN_VERT, COMPOSITE_POST_FRAG);
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+
+    // Offscreen FBO + Texture for WebGL background scene (SDF / Aurora)
+    const bgTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, bgTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    const bgFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bgFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, bgTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    // Texture for 2D Art Canvas overlay
+    const artTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, artTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    // Cache uniform locations
+    const uSDF = {
+      res: gl.getUniformLocation(progSDF, 'uRes'),
+      time: gl.getUniformLocation(progSDF, 'uTime'),
+      beat: gl.getUniformLocation(progSDF, 'uBeat'),
+      morph: gl.getUniformLocation(progSDF, 'uMorph'),
+      explode: gl.getUniformLocation(progSDF, 'uExplode'),
+    };
+    const uAurora = {
+      res: gl.getUniformLocation(progAurora, 'uRes'),
+      time: gl.getUniformLocation(progAurora, 'uTime'),
+      beat: gl.getUniformLocation(progAurora, 'uBeat'),
+      mode: gl.getUniformLocation(progAurora, 'uMode'),
+    };
+    const uPost = {
+      bgTex: gl.getUniformLocation(progPost, 'uBgTex'),
+      artTex: gl.getUniformLocation(progPost, 'uArtTex'),
+      bgMix: gl.getUniformLocation(progPost, 'uBgMix'),
+      chroma: gl.getUniformLocation(progPost, 'uChroma'),
+      flash: gl.getUniformLocation(progPost, 'uFlash'),
+      vignette: gl.getUniformLocation(progPost, 'uVignette'),
+      grain: gl.getUniformLocation(progPost, 'uGrain'),
+      time: gl.getUniformLocation(progPost, 'uTime'),
+      flipY: gl.getUniformLocation(progPost, 'uFlipY'),
+    };
+
+    function renderFrame(frameIdx, flipForReadPixels = false) {
+      // 1. Render 2D Canvas scene & obtain WebGL/PostFX cues
+      const state = render2DScene(artCtx, frameIdx);
+
+      // 2. Render WebGL background shader into bgFbo if active
+      if (state.webglMode !== 'none') {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, bgFbo);
+        gl.viewport(0, 0, W, H);
+        if (state.webglMode === 'sdf') {
+          gl.useProgram(progSDF);
+          gl.uniform2f(uSDF.res, W, H);
+          gl.uniform1f(uSDF.time, state.webglTime);
+          gl.uniform1f(uSDF.beat, state.beat);
+          gl.uniform1f(uSDF.morph, state.webglMorph);
+          gl.uniform1f(uSDF.explode, state.webglExplode);
+        } else {
+          gl.useProgram(progAurora);
+          gl.uniform2f(uAurora.res, W, H);
+          gl.uniform1f(uAurora.time, state.webglTime);
+          gl.uniform1f(uAurora.beat, state.beat);
+          gl.uniform1f(uAurora.mode, state.webglMode === 'aurora' ? 1.0 : 0.0);
+        }
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+
+      // 3. Upload 2D Art Canvas to artTex (premultiplied & Y-flipped to match WebGL coords)
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, artTex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, artCanvas);
+
+      // 4. Composite + Post-Process to screen canvas
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, W, H);
+      gl.useProgram(progPost);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, bgTex);
+      gl.uniform1i(uPost.bgTex, 0);
+      gl.uniform1i(uPost.artTex, 1);
+
+      gl.uniform1f(uPost.bgMix, state.bgMix);
+      gl.uniform1f(uPost.chroma, state.chroma);
+      gl.uniform1f(uPost.flash, state.flash);
+      gl.uniform1f(uPost.vignette, state.vignette);
+      gl.uniform1f(uPost.grain, state.grain);
+      gl.uniform1f(uPost.time, state.t);
+      gl.uniform1f(uPost.flipY, flipForReadPixels ? 1.0 : 0.0);
+
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    if (isRenderMode) {
+      // Deterministic headless export loop: stream raw RGBA frames straight to Node -> ffmpeg
+      const pixelBuf = new Uint8Array(W * H * 4);
+      (async () => {
+        try {
+          await document.fonts.ready;
+          for (let f = 0; f < TOTAL_FRAMES; f++) {
+            renderFrame(f, true);
+            gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, pixelBuf);
+            const resp = await fetch(`/frame?i=${f}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/octet-stream' },
+              body: pixelBuf,
+            });
+            if (!resp.ok) throw new Error(`Frame ${f} upload failed: ${resp.status}`);
+          }
+          await fetch('/done', { method: 'POST', body: 'ok' });
+        } catch (err) {
+          await fetch('/error', { method: 'POST', body: String(err && err.stack ? err.stack : err) });
+        }
+      })();
+    } else {
+      // Interactive live preview mode (loops 15s smoothly)
+      let start = performance.now();
+      function tick(now) {
+        const elapsed = ((now - start) / 1000) % 15.0;
+        const f = Math.min(TOTAL_FRAMES - 1, Math.floor(elapsed * FPS));
+        renderFrame(f, false);
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    }
+  </script>
+</body>
+</html>

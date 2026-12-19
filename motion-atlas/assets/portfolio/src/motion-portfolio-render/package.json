@@ -1,0 +1,6 @@
+{
+  "name": "motion-portfolio-render",
+  "private": true,
+  "description": "Рендер claude-motion-portfolio-15s.html в MP4: npm i, затем node capture.js ../claude-motion-portfolio-15s.html out.mp4 60 и node audio.js out.events.json out.wav",
+  "dependencies": { "puppeteer-core": "*" }
+}

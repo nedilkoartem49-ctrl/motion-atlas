@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Claude — портфолио в движении · 15 секунд</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  #stage{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0;background:#0a0910;overflow:hidden}
+  #stage canvas{position:absolute;left:0;top:0;width:1920px;height:1080px}
+  #hint{position:fixed;right:12px;bottom:10px;font:12px Consolas,monospace;color:#666}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl" width="1920" height="1080"></canvas>
+  <canvas id="c" width="1920" height="1080"></canvas>
+</div>
+<div id="hint">пробел — пауза · клик — сначала</div>
+<script>
+/* =====================================================================
+   Claude — портфолио в движении. Каждый кадр — функция времени t.
+   Сцены: 01 ФОРМА (GLSL SDF) → 02 ДВИЖЕНИЕ (частицы в поле шума) →
+   03 ТИПОГРАФИКА (кинетический шрифт) → 04 ФИЗИКА (упругая струна) →
+   05 ГЕНЕРАЦИЯ (параметрические кривые в 3D) → финальная карточка.
+   ===================================================================== */
+const W = 1920, H = 1080, DUR = 15, TAU = Math.PI * 2;
+const CAPTURE = new URLSearchParams(location.search).has('capture');
+const stage = document.getElementById('stage');
+const glc = document.getElementById('gl');
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+window.__events = [];
+
+/* ---------- утилиты ---------- */
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const clamp=(x,a=0,b=1)=>x<a?a:x>b?b:x;
+const lerp=(a,b,k)=>a+(b-a)*k;
+const pr=(t,a,b)=>clamp((t-a)/(b-a));
+const eOutCubic=x=>1-Math.pow(1-x,3);
+const eInCubic=x=>x*x*x;
+const eInOutCubic=x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2;
+const eInOutQuint=x=>x<.5?16*x*x*x*x*x:1-Math.pow(-2*x+2,5)/2;
+const eOutExpo=x=>x>=1?1:1-Math.pow(2,-10*x);
+const eInExpo=x=>x<=0?0:Math.pow(2,10*x-10);
+const eOutBack=(x,s=1.70158)=>1+(s+1)*Math.pow(x-1,3)+s*Math.pow(x-1,2);
+const C={coral:[255,122,89],cream:[244,237,228],violet:[140,124,255],teal:[63,224,197],ink:[10,9,16]};
+const rgba=(c,a=1)=>`rgba(${c[0]|0},${c[1]|0},${c[2]|0},${a})`;
+const mix3=(a,b,k)=>[lerp(a[0],b[0],k),lerp(a[1],b[1],k),lerp(a[2],b[2],k)];
+const MONO='"Cascadia Mono","Consolas",monospace';
+const SANS='"Segoe UI Variable Display","Segoe UI",Arial,sans-serif';
+
+/* ---------- шум Перлина (3D) ---------- */
+const perm=new Uint8Array(512);
+(function(){const r=mulberry32(1337);const p=[...Array(256).keys()];for(let i=255;i>0;i--){const j=(r()*(i+1))|0;[p[i],p[j]]=[p[j],p[i]]}for(let i=0;i<512;i++)perm[i]=p[i&255]})();
+const fade=t=>t*t*t*(t*(t*6-15)+10);
+function grad(h,x,y,z){const u=h<8?x:y,v=h<4?y:(h===12||h===14?x:z);return((h&1)?-u:u)+((h&2)?-v:v)}
+function noise3(x,y,z){
+  const X=Math.floor(x)&255,Y=Math.floor(y)&255,Z=Math.floor(z)&255;
+  x-=Math.floor(x);y-=Math.floor(y);z-=Math.floor(z);
+  const u=fade(x),v=fade(y),w=fade(z);
+  const A=perm[X]+Y,AA=perm[A]+Z,AB=perm[A+1]+Z,B=perm[X+1]+Y,BA=perm[B]+Z,BB=perm[B+1]+Z;
+  return lerp(lerp(lerp(grad(perm[AA]&15,x,y,z),grad(perm[BA]&15,x-1,y,z),u),lerp(grad(perm[AB]&15,x,y-1,z),grad(perm[BB]&15,x-1,y-1,z),u),v),
+              lerp(lerp(grad(perm[AA+1]&15,x,y,z-1),grad(perm[BA+1]&15,x-1,y,z-1),u),lerp(grad(perm[AB+1]&15,x,y-1,z-1),grad(perm[BB+1]&15,x-1,y-1,z-1),u),v),w);
+}
+
+/* =====================================================================
+   01 ФОРМА — рэймарчинг SDF на WebGL
+   ===================================================================== */
+const gl = glc.getContext('webgl',{preserveDrawingBuffer:true,antialias:false,alpha:false});
+const FRAG = `
+precision highp float;
+uniform vec2 uRes; uniform float uT, uGrow, uMerge, uFlash;
+float smin(float a,float b,float k){float h=clamp(.5+.5*(b-a)/k,0.,1.);return mix(b,a,h)-k*h*(1.-h);}
+float map(vec3 p){
+  float s=max(uGrow,0.001);
+  float d=length(p)-(0.5+0.12*uMerge)*s;
+  float orbit=(1.-uMerge);
+  for(int i=0;i<5;i++){
+    float fi=float(i);
+    vec3 c=vec3(sin(uT*1.15+fi*2.1)*0.95, cos(uT*0.95+fi*1.7)*0.55, sin(uT*0.8+fi*2.9)*0.7)*orbit*s;
+    d=smin(d,length(p-c)-(0.30-0.025*fi)*s,0.42*s);
+  }
+  d+=0.018*sin(p.x*9.+uT*3.)*sin(p.y*9.-uT*2.)*sin(p.z*9.)*s*(1.-uMerge);
+  return d;
+}
+vec3 nrm(vec3 p){vec2 e=vec2(.0012,0.);return normalize(vec3(map(p+e.xyy)-map(p-e.xyy),map(p+e.yxy)-map(p-e.yxy),map(p+e.yyx)-map(p-e.yyx)));}
+vec3 pal(float t){return .5+.5*cos(6.28318*(t+vec3(0.,.33,.67)));}
+void main(){
+  vec2 uv=(gl_FragCoord.xy-.5*uRes)/uRes.y;
+  vec3 bg=mix(vec3(.075,.062,.11),vec3(.039,.035,.063),smoothstep(.0,.85,length(uv)));
+  float a=uT*.42+.6;
+  vec3 ro=vec3(4.3*sin(a),.65,4.3*cos(a));
+  vec3 ww=normalize(-ro),uu=normalize(cross(ww,vec3(0,1,0))),vv=cross(uu,ww);
+  vec3 rd=normalize(uv.x*uu+uv.y*vv+1.75*ww);
+  float t=0.,hit=0.;
+  float dl=1.;
+  for(int i=0;i<140;i++){float d=map(ro+rd*t);dl=d;if(d<.0006){hit=1.;break;}t+=d*.72;if(t>9.)break;}
+  if(hit<.5&&dl<.01&&t<9.)hit=1.;
+  vec3 col=bg;
+  if(hit>.5){
+    vec3 p=ro+rd*t,n=nrm(p),r=reflect(rd,n);
+    float ndv=max(dot(n,-rd),0.);
+    float fres=pow(1.-ndv,3.);
+    vec3 irid=pal(ndv*.85+uT*.12+p.y*.35);
+    float band=.5+.5*sin(p.y*2.6+uT*1.4+ndv*3.2+p.x*1.3);
+    vec3 base=mix(vec3(1.,.40,.27),vec3(.50,.40,1.),smoothstep(.15,.95,band));
+    base=mix(base,irid,.14);
+    vec3 L=normalize(vec3(.6,.8,.45));
+    float diff=max(dot(n,L),0.);
+    float soft=smoothstep(.5,.92,r.y);
+    float side=smoothstep(.55,.95,dot(r,normalize(vec3(-1.,.15,.2))));
+    float spec=pow(max(dot(r,L),0.),70.);
+    col=base*(.14+.62*diff)+vec3(1.,.97,.93)*soft*.85+vec3(.5,.44,1.)*side*.7+fres*vec3(.55,.48,1.)+spec*1.2;
+    col=(col*(2.51*col+.03))/(col*(2.43*col+.59)+.14);
+    col=mix(col,vec3(1.,.96,.92),uFlash);
+  }
+  // мягкое отражение-пятно на «полу»
+  col+=vec3(1.,.45,.3)*.05*uGrow*smoothstep(.6,0.,length(uv-vec2(0.,-.42))*vec2(1.,3.).x);
+  gl_FragColor=vec4(col,1.);
+}`;
+let glU={};
+(function setupGL(){
+  const sh=(type,src)=>{const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s};
+  const p=gl.createProgram();
+  gl.attachShader(p,sh(gl.VERTEX_SHADER,'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}'));
+  gl.attachShader(p,sh(gl.FRAGMENT_SHADER,FRAG));
+  gl.linkProgram(p);gl.useProgram(p);
+  const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+  const loc=gl.getAttribLocation(p,'p');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+  for(const n of['uRes','uT','uGrow','uMerge','uFlash'])glU[n]=gl.getUniformLocation(p,n);
+  gl.viewport(0,0,glc.width,glc.height);
+})();
+function renderGL(t){
+  if(t>=3.0){glc.style.visibility='hidden';return}
+  glc.style.visibility='visible';
+  gl.uniform2f(glU.uRes,glc.width,glc.height);
+  gl.uniform1f(glU.uT,t);
+  gl.uniform1f(glU.uGrow,Math.max(0,eOutBack(pr(t,.15,1.15),1.3)));
+  gl.uniform1f(glU.uMerge,eInOutCubic(pr(t,2.05,2.75)));
+  gl.uniform1f(glU.uFlash,Math.pow(pr(t,2.8,3.0),2));
+  gl.drawArrays(gl.TRIANGLES,0,3);
+}
+
+/* =====================================================================
+   Слой типографики: раскладка слов
+   ===================================================================== */
+const FS=250, FONT=`900 ${FS}px "Segoe UI Black","Segoe UI",Arial,sans-serif`;
+const BL=H*0.5+FS*0.35, CAPTOP=BL-FS*0.72;
+function layoutWord(word){
+  ctx.save();ctx.font=FONT;
+  const chars=[...word], ws=chars.map(ch=>ctx.measureText(ch).width), track=-2;
+  const total=ws.reduce((a,b)=>a+b,0)+track*(chars.length-1);
+  let x=W/2-total/2; const out=[];
+  chars.forEach((ch,i)=>{out.push({ch,x,w:ws[i],cx:x+ws[i]/2});x+=ws[i]+track});
+  ctx.restore();return out;
+}
+let WORDS=null;
+
+/* =====================================================================
+   02 ДВИЖЕНИЕ — частицы в векторном поле шума
+   ===================================================================== */
+const N=8000;
+const px=new Float32Array(N),py=new Float32Array(N),vx=new Float32Array(N),vy=new Float32Array(N);
+const bucket=new Uint8Array(N), tgx=new Float32Array(N), tgy=new Float32Array(N);
+const BUCKETS=[C.coral,C.cream,C.violet,C.teal];
+function sampleTargets(){
+  const oc=document.createElement('canvas');oc.width=W;oc.height=H;const o=oc.getContext('2d');
+  o.font=FONT;o.fillStyle='#fff';o.textBaseline='alphabetic';
+  for(const L of WORDS[0])o.fillText(L.ch,L.x,BL);
+  const d=o.getImageData(0,0,W,H).data, pts=[];
+  for(let y=0;y<H;y+=3)for(let x=0;x<W;x+=3)if(d[(y*W+x)*4+3]>140)pts.push(x,y);
+  const r=mulberry32(99),n=pts.length/2,idx=[...Array(n).keys()];
+  for(let i=n-1;i>0;i--){const j=(r()*(i+1))|0;[idx[i],idx[j]]=[idx[j],idx[i]]}
+  for(let i=0;i<N;i++){const k=idx[i%n];tgx[i]=pts[k*2]+(r()-.5)*1.5;tgy[i]=pts[k*2+1]+(r()-.5)*1.5}
+}
+function initParticles(){
+  const r=mulberry32(7);
+  for(let i=0;i<N;i++){
+    const a=r()*TAU, rad=Math.pow(r(),.35)*280;
+    px[i]=W/2+Math.cos(a)*rad;py[i]=H/2+Math.sin(a)*rad;
+    const sp=(500+r()*1900)*(.35+.65*rad/280);
+    vx[i]=Math.cos(a)*sp-Math.sin(a)*sp*.4;vy[i]=Math.sin(a)*sp+Math.cos(a)*sp*.4;
+    const q=r();bucket[i]=q<.42?0:q<.62?1:q<.84?2:3;
+  }
+}
+function stepParticles(T,dt){
+  const kk=1-Math.exp(-dt*1.9), z=T*.22;
+  for(let i=0;i<N;i++){
+    const ang=noise3(px[i]*.0016,py[i]*.0016,z)*TAU*1.7;
+    const tx=Math.cos(ang)*360,ty=Math.sin(ang)*360;
+    vx[i]+=(tx-vx[i])*kk;vy[i]+=(ty-vy[i])*kk;
+    px[i]+=vx[i]*dt;py[i]+=vy[i]*dt;
+    if(px[i]<-40)px[i]+=W+80;else if(px[i]>W+40)px[i]-=W+80;
+    if(py[i]<-40)py[i]+=H+80;else if(py[i]>H+40)py[i]-=H+80;
+  }
+}
+function drawParticles(t){
+  const conv=t>=5.5, kCol=eInOutCubic(pr(t,5.95,6.45));
+  const fadeOut=1-pr(t,6.4,6.62);
+  if(fadeOut<=0)return;
+  ctx.save();ctx.globalCompositeOperation='lighter';ctx.lineCap='round';
+  for(let b=0;b<4;b++){
+    const col=mix3(BUCKETS[b],C.cream,kCol);
+    ctx.strokeStyle=rgba(col,(b===1?.6:.72)*fadeOut);
+    ctx.lineWidth=conv?lerp(1.7,2.4,kCol):1.7;
+    ctx.beginPath();
+    for(let i=0;i<N;i++){if(bucket[i]!==b)continue;
+      let x=px[i],y=py[i],sx=vx[i]*.045,sy=vy[i]*.045;
+      if(conv){
+        const d=(tgx[i]/W)*.32+(i%7)*.012;
+        const k=eInOutCubic(pr(t,5.5+d,5.5+d+.62));
+        x=lerp(x,tgx[i],k);y=lerp(y,tgy[i],k);sx*=(1-k);sy*=(1-k);
+      }
+      ctx.moveTo(x,y);ctx.lineTo(x-sx+.01,y-sy);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/* =====================================================================
+   04 ФИЗИКА — упругая струна и буквы под гравитацией
+   ===================================================================== */
+const NR=121, RX0=150, RX1=1770, RY=820, RDX=(RX1-RX0)/(NR-1);
+const ry=new Float32Array(NR), rv=new Float32Array(NR), rf=new Float32Array(NR);
+let letters=[];
+function initPhysics(){
+  ry.fill(0);rv.fill(0);
+  const r=mulberry32(21);
+  letters=WORDS[2].map((L,i)=>({ch:L.ch,w:L.w,x:L.cx,y:H*0.5,vx:(r()-.5)*120,vy:-1050-i*90-r()*80,a:0,w_:(r()-.5)*4.2,
+    start:8.5+i*.075,contact:false,last:-1,coral:i===WORDS[2].length-1}));
+}
+function ropeYAt(x){
+  const f=clamp((x-RX0)/RDX,0,NR-1.001),i=Math.floor(f),k=f-i;
+  return RY+lerp(ry[i],ry[i+1],k);
+}
+function stepPhysics(T,dt){
+  rf.fill(0);
+  const G=2700, HH=FS*0.36;
+  for(const L of letters){
+    if(T<L.start)continue;
+    let ay=G, ax=0, aw=0;
+    const ext=HH*Math.abs(Math.cos(L.a))+L.w*.5*Math.abs(Math.sin(L.a));
+    const hw=L.w*.42*Math.abs(Math.cos(L.a))+HH*.3*Math.abs(Math.sin(L.a));
+    const pen=(L.y+ext)-Math.min(ropeYAt(L.x-hw),ropeYAt(L.x),ropeYAt(L.x+hw));
+    if(pen>0){
+      if(!L.contact&&L.vy>350&&T-L.last>.12){window.__events.push({t:+T.toFixed(4),type:'hit',v:L.vy});L.last=T}
+      L.contact=true;
+      ay-=2600*pen+(L.vy>0?10*L.vy:2*L.vy);
+      aw+=-26*L.a-5*L.w_;
+      ax+=-1.6*L.vx;
+      for(let j=Math.max(1,Math.floor((L.x-RX0)/RDX)-10);j<=Math.min(NR-2,Math.ceil((L.x-RX0)/RDX)+10);j++){
+        const dx=(RX0+j*RDX-L.x)/70;rf[j]+=3400*pen*Math.exp(-dx*dx);
+      }
+    }else L.contact=false;
+    L.vx+=ax*dt;L.vy+=ay*dt;L.w_+=aw*dt;
+    L.x+=L.vx*dt;L.y+=L.vy*dt;L.a+=L.w_*dt;
+    L.x=clamp(L.x,RX0+80,RX1-80);
+  }
+  // буквы не проходят друг сквозь друга
+  for(let i=0;i<letters.length-1;i++){const A=letters[i],B=letters[i+1];
+    if(T<B.start)continue;
+    const need=(A.w+B.w)*.47,gap=B.x-A.x;
+    if(gap<need){const push=(need-gap)*.5;A.x-=push;B.x+=push;const rv_=(B.vx-A.vx);if(rv_<0){A.vx+=rv_*.5;B.vx-=rv_*.5}}}
+  // щипок струны — выстреливает буквы вверх
+  if(T>=10.2&&T<10.2+dt){
+    window.__events.push({t:10.2,type:'pluck'});
+    for(let j=1;j<NR-1;j++){const dx=(j-(NR-1)/2)/(NR*.28);rv[j]-=1900*Math.exp(-dx*dx)}
+  }
+  const KS=30000;
+  for(let j=1;j<NR-1;j++){const a=KS*(ry[j-1]+ry[j+1]-2*ry[j])-40*ry[j]-3.6*rv[j]+rf[j];rv[j]+=a*dt}
+  for(let j=1;j<NR-1;j++)ry[j]+=rv[j]*dt;
+}
+function drawRopeAndLetters(t){
+  const on=eOutCubic(pr(t,8.5,8.95)), mid=(NR-1)/2, span=mid*on;
+  const morph=t>=10.75;
+  if(!morph&&on>0){
+    // базовая пунктирная линия покоя
+    ctx.save();ctx.setLineDash([2,10]);ctx.strokeStyle=rgba(C.violet,.35*on);ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(RX0,RY);ctx.lineTo(RX1,RY);ctx.stroke();ctx.restore();
+    const i0=Math.floor(mid-span),i1=Math.ceil(mid+span);
+    const path=()=>{ctx.beginPath();for(let j=i0;j<=i1;j++){const x=RX0+j*RDX,y=RY+ry[j];j===i0?ctx.moveTo(x,y):ctx.lineTo(x,y)}};
+    ctx.save();ctx.globalCompositeOperation='lighter';ctx.lineJoin='round';
+    path();ctx.strokeStyle=rgba(C.coral,.18);ctx.lineWidth=12;ctx.stroke();
+    path();ctx.strokeStyle=rgba(C.coral,.9);ctx.lineWidth=3;ctx.stroke();
+    ctx.restore();
+    if(on>.98){ctx.fillStyle=rgba(C.cream,.9);for(const x of[RX0,RX1]){ctx.beginPath();ctx.arc(x,RY,6,0,TAU);ctx.fill()}}
+    // живая телеметрия
+    let mx=0;for(let j=0;j<NR;j++)mx=Math.max(mx,Math.abs(ry[j]));
+    const ta=pr(t,8.8,9.1)*(1-pr(t,10.5,10.75));
+    ctx.font=`13px ${MONO}`;ctx.fillStyle=rgba(C.cream,.55*ta);ctx.textAlign='right';
+    ctx.fillText(`Δy max ${mx.toFixed(1).padStart(6,' ')} px`,RX1,RY+60);
+    ctx.fillText(`g = 2700 px/s²   k = 3·10⁴`,RX1,RY+82);
+    ctx.textAlign='left';
+  }
+  // буквы
+  if(t>=8.5){
+    ctx.save();ctx.font=FONT;ctx.textBaseline='alphabetic';
+    const fa=1-pr(t,10.45,10.8);
+    for(const L of letters){
+      if(fa<=0)break;
+      ctx.save();ctx.translate(L.x,L.y);ctx.rotate(L.a);
+      ctx.fillStyle=rgba(L.coral?C.coral:C.cream,fa);
+      ctx.fillText(L.ch,-L.w/2,FS*.35);ctx.restore();
+    }
+    ctx.restore();
+  }
+}
+
+/* =====================================================================
+   05 ГЕНЕРАЦИЯ — струна → окружность → розы в 3D → линия
+   ===================================================================== */
+const M=720;
+function rose3d(s,k,amp,u){
+  const th=Math.PI+s*TAU, R=330;
+  const r=R*(1-amp*.42+amp*.42*Math.cos(k*th+u*.6));
+  let x=r*Math.cos(th),y=r*Math.sin(th),z=R*.55*amp*Math.sin(k*th+u*.6);
+  const yaw=u*.85*amp, pitch=(.45+.25*Math.sin(u*1.3))*amp;
+  let x1=x*Math.cos(yaw)+z*Math.sin(yaw), z1=-x*Math.sin(yaw)+z*Math.cos(yaw);
+  let y1=y*Math.cos(pitch)-z1*Math.sin(pitch), z2=y*Math.sin(pitch)+z1*Math.cos(pitch);
+  const f=1500/(1500+z2);
+  return [W/2+x1*f,H/2+y1*f,z2];
+}
+let CLAUDE=null;
+function curvePoint(s,t){
+  const u=t-10.75;
+  const amp=eInOutCubic(pr(t,11.25,11.95));
+  const km=eInOutCubic(pr(t,11.9,12.45));
+  const a=rose3d(s,5,amp,u), b=rose3d(s,7,amp,u);
+  let x=lerp(a[0],b[0],km),y=lerp(a[1],b[1],km),z=lerp(a[2],b[2],km);
+  // из струны
+  const m=eInOutCubic(pr(t,10.75,11.4));
+  if(m<1){const rx=RX0+s*(RX1-RX0);x=lerp(rx,x,m);y=lerp(ropeYAt(rx),y,m);z=lerp(0,z,m)}
+  // в линию под словом Claude
+  const c=t>=12.55?eInOutQuint(pr(t,12.55+s*.12,13.05+s*.12)):0;
+  if(c>0){x=lerp(x,CLAUDE.x0+s*CLAUDE.w,c);y=lerp(y,CLAUDE.line,c);z=lerp(z,0,c)}
+  return [x,y,z];
+}
+const RAMP=[C.coral,C.violet,C.teal,C.cream,C.coral];
+function rampCol(s){const f=s*(RAMP.length-1),i=Math.min(RAMP.length-2,Math.floor(f));return mix3(RAMP[i],RAMP[i+1],f-i)}
+function drawGenerative(t){
+  if(t<10.75||t>13.4)return;
+  const pts=new Array(M+1);
+  for(let i=0;i<=M;i++)pts[i]=curvePoint(i/M,t);
+  const amp=eInOutCubic(pr(t,11.25,11.95)), out=1-pr(t,12.45,12.85), toLine=eInOutCubic(pr(t,12.6,13.15));
+  // спирограф внутри — рисуется постепенно
+  const sp=eInOutCubic(pr(t,11.5,12.5));
+  if(sp>0&&out>0){
+    ctx.save();ctx.globalCompositeOperation='lighter';ctx.strokeStyle=rgba(C.cream,.32*out);ctx.lineWidth=1;
+    ctx.beginPath();const steps=1400,end=Math.floor(steps*sp),rot=(t-11.5)*.5;
+    for(let i=0;i<=end;i++){const th=i/steps*TAU*3,a=5,b=3,d=2.2,sc=34*out+10;
+      const x=(a-b)*Math.cos(th)+d*Math.cos((a-b)/b*th),y=(a-b)*Math.sin(th)-d*Math.sin((a-b)/b*th);
+      const X=W/2+(x*Math.cos(rot)-y*Math.sin(rot))*sc,Y=H/2+(x*Math.sin(rot)+y*Math.cos(rot))*sc;
+      i?ctx.lineTo(X,Y):ctx.moveTo(X,Y)}
+    ctx.stroke();ctx.restore();
+  }
+  // внешнее кольцо точек
+  if(amp>0&&out>0){
+    ctx.save();ctx.fillStyle=rgba(C.cream,.8*out);
+    for(let i=0;i<96;i++){const a=i/96*TAU+(t-11)*.35,rr=470+18*Math.sin(i*.5-(t-11)*5)*amp;
+      const s=1.2+1.6*(.5+.5*Math.sin(i*.25+(t-11)*6));
+      ctx.beginPath();ctx.arc(W/2+Math.cos(a)*rr*(.85+.15*out),H/2+Math.sin(a)*rr*(.85+.15*out),s*amp,0,TAU);ctx.fill()}
+    ctx.restore();
+  }
+  // основная кривая: свечение + градиент по длине
+  ctx.save();ctx.globalCompositeOperation='lighter';ctx.lineJoin='round';ctx.lineCap='round';
+  const CH=48;
+  for(let pass=0;pass<2;pass++){
+    for(let c=0;c<CH;c++){
+      const s0=c/CH, col=mix3(rampCol(s0+.5/CH),C.coral,toLine);
+      ctx.strokeStyle=rgba(col,pass?.95:.14);ctx.lineWidth=pass?3:11;
+      ctx.beginPath();const i0=Math.floor(c*M/CH),i1=Math.floor((c+1)*M/CH);
+      for(let i=i0;i<=i1;i++){const p=pts[i];i===i0?ctx.moveTo(p[0],p[1]):ctx.lineTo(p[0],p[1])}
+      ctx.stroke();
+    }
+  }
+  // узлы-маркеры по глубине
+  if(out>0&&amp>0){
+    for(let i=0;i<M;i+=24){const p=pts[i],s=clamp(1-p[2]/600,.4,1.6);
+      ctx.fillStyle=rgba(C.cream,.9*out*amp);ctx.beginPath();ctx.arc(p[0],p[1],3*s,0,TAU);ctx.fill()}
+  }
+  ctx.restore();
+  // формула
+  const fa=pr(t,11.4,11.7)*(1-pr(t,12.4,12.6));
+  if(fa>0){ctx.font=`14px ${MONO}`;ctx.fillStyle=rgba(C.cream,.55*fa);ctx.textAlign='left';
+    const k=lerp(5,7,eInOutCubic(pr(t,11.9,12.45)));
+    ctx.fillText(`r(θ) = R·(0.58 + 0.42·cos(${k.toFixed(2)}θ))`,W/2+520,H/2-12);
+    ctx.fillText(`z(θ) = 0.55R·sin(${k.toFixed(2)}θ)`,W/2+520,H/2+12);}
+}
+
+/* =====================================================================
+   03 ТИПОГРАФИКА — кинетический шрифт с масками
+   ===================================================================== */
+function drawWord(word,t,{tIn=null,tOut=null,solid=1}){
+  ctx.save();ctx.font=FONT;ctx.textBaseline='alphabetic';
+  ctx.beginPath();ctx.rect(0,CAPTOP-30,W,BL-CAPTOP+60);ctx.clip();
+  const n=word.length;
+  // эхо-контуры
+  const e=tIn===null?eOutCubic(pr(t,6.3,6.95)):eOutCubic(pr(t,tIn+.08,tIn+.75));
+  const q0=tOut===null?0:pr(t,tOut,tOut+.2);
+  ctx.restore();
+  ctx.save();ctx.font=FONT;ctx.textBaseline='alphabetic';
+  for(let k=3;k>=1;k--){
+    const sc=1+.075*k*e, al=(.42/k)*e*(1-q0)*solid;
+    if(al<=0.003)continue;
+    ctx.save();ctx.translate(W/2,H/2);ctx.scale(sc,sc);ctx.translate(-W/2,-H/2);
+    ctx.strokeStyle=rgba(k===1?C.coral:C.violet,al);ctx.lineWidth=1.4/sc;
+    for(const L of word)ctx.strokeText(L.ch,L.x,BL);
+    ctx.restore();
+  }
+  ctx.restore();
+  ctx.save();ctx.font=FONT;ctx.textBaseline='alphabetic';
+  ctx.beginPath();ctx.rect(0,CAPTOP-30,W,BL-CAPTOP+60);ctx.clip();
+  word.forEach((L,i)=>{
+    const st=i*.035;
+    const p=tIn===null?1:eOutExpo(pr(t,tIn+st,tIn+st+.55));
+    const q=tOut===null?0:eInExpo(pr(t,tOut+st,tOut+st+.3));
+    const dy=(1-p)*FS*1.08-q*FS*1.08;
+    ctx.fillStyle=rgba(i===n-1?C.coral:C.cream,solid);
+    ctx.fillText(L.ch,L.x,BL+dy);
+  });
+  ctx.restore();
+}
+function drawSpecimen(t){
+  const a=eOutCubic(pr(t,5.6,6.2)), f=1-pr(t,8.5,8.85);
+  if(a<=0||f<=0)return;
+  ctx.save();ctx.strokeStyle=rgba(C.violet,.4*f);ctx.lineWidth=1;
+  const guides=[[CAPTOP,'cap height · 0.72 em'],[BL,'baseline'],[H/2,'x-axis · optical centre']];
+  guides.forEach(([y,label],i)=>{
+    const k=eOutCubic(pr(t,5.6+i*.1,6.3+i*.1));
+    ctx.beginPath();ctx.moveTo(90,y);ctx.lineTo(90+(W-180)*k,y);if(i===2)ctx.setLineDash([3,7]);ctx.stroke();ctx.setLineDash([]);
+    ctx.font=`12px ${MONO}`;ctx.fillStyle=rgba(C.violet,.75*k*f);ctx.textAlign='right';ctx.fillText(label,W-90,y-8);
+  });
+  // счётчик слов
+  const idx=t<7.05?1:t<7.75?2:3;
+  ctx.textAlign='left';ctx.font=`12px ${MONO}`;ctx.fillStyle=rgba(C.cream,.5*a*f);
+  ctx.fillText(`word ${idx}/3 · Segoe UI Black 900 · ${FS}px · tracking −2`,90,CAPTOP-14);
+  ctx.restore();
+}
+
+/* =====================================================================
+   HUD, рамка, зерно
+   ===================================================================== */
+const SCENES=[
+  {a:0,b:3,n:'01',name:'ФОРМА',cap:'Рэймарчинг SDF · GLSL-шейдер, считается на GPU'},
+  {a:3,b:5.5,n:'02',name:'ДВИЖЕНИЕ',cap:'8 000 частиц · векторное поле шума Перлина'},
+  {a:5.5,b:8.5,n:'03',name:'ТИПОГРАФИКА',cap:'Кинетический шрифт · маски · ритм'},
+  {a:8.5,b:10.9,n:'04',name:'ФИЗИКА',cap:'Упругая струна · гравитация · удары'},
+  {a:10.9,b:13,n:'05',name:'ГЕНЕРАЦИЯ',cap:'Параметрические кривые · 3D-проекция'},
+];
+const grain=[];
+(function(){const r=mulberry32(5);for(let g=0;g<4;g++){const c=document.createElement('canvas');c.width=c.height=256;const o=c.getContext('2d'),im=o.createImageData(256,256);
+  for(let i=0;i<im.data.length;i+=4){const v=r()*255;im.data[i]=im.data[i+1]=im.data[i+2]=v;im.data[i+3]=255}o.putImageData(im,0,0);grain.push(c)}})();
+function drawHUD(t){
+  const hud=pr(t,.25,.7)*(1-pr(t,12.9,13.2));
+  ctx.save();
+  // уголки-кадрирование
+  const m=56,l=22;ctx.strokeStyle=rgba(C.cream,.35*hud);ctx.lineWidth=1.2;
+  for(const[x,y,sx,sy]of[[m,m,1,1],[W-m,m,-1,1],[m,H-m,1,-1],[W-m,H-m,-1,-1]]){ctx.beginPath();ctx.moveTo(x,y+sy*l);ctx.lineTo(x,y);ctx.lineTo(x+sx*l,y);ctx.stroke()}
+  ctx.font=`12px ${MONO}`;ctx.fillStyle=rgba(C.cream,.62*hud);ctx.textBaseline='middle';
+  ctx.textAlign='left';ctx.letterSpacing='3px';ctx.fillText('CLAUDE  /  ПОРТФОЛИО В ДВИЖЕНИИ',m+34,m+4);
+  ctx.textAlign='right';ctx.letterSpacing='1px';
+  const ss=Math.floor(t),ff=Math.floor((t-ss)*100);
+  ctx.fillText(`00:${String(ss).padStart(2,'0')}.${String(ff).padStart(2,'0')} / 00:15.00`,W-m-34,m+4);
+  ctx.letterSpacing='0px';
+  // подпись сцены
+  for(const S of SCENES){
+    const vis=pr(t,S.a+.12,S.a+.55), gone=pr(t,S.b-.25,S.b);
+    if(vis<=0||gone>=1)continue;
+    const yIn=(1-eOutExpo(vis))*40, yOut=-eInCubic(gone)*40;
+    ctx.save();ctx.beginPath();ctx.rect(m+30,H-m-80,900,80);ctx.clip();
+    ctx.textAlign='left';ctx.textBaseline='alphabetic';
+    ctx.font=`600 15px ${MONO}`;ctx.fillStyle=rgba(C.coral,hud);ctx.fillText(S.n,m+34,H-m-42+yIn+yOut);
+    ctx.font=`700 26px ${SANS}`;ctx.letterSpacing='6px';ctx.fillStyle=rgba(C.cream,hud);ctx.fillText(S.name,m+76,H-m-40+yIn+yOut);
+    ctx.letterSpacing='0px';ctx.font=`13px ${MONO}`;ctx.fillStyle=rgba(C.cream,.55*hud);
+    ctx.fillText(S.cap,m+76,H-m-14+yIn*1.4+yOut);
+    ctx.restore();
+  }
+  // шкала прогресса со сценами
+  const bx0=W-m-560,bx1=W-m-34,by=H-m-24;
+  ctx.strokeStyle=rgba(C.cream,.18*hud);ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(bx0,by);ctx.lineTo(bx1,by);ctx.stroke();
+  ctx.strokeStyle=rgba(C.coral,hud);ctx.beginPath();ctx.moveTo(bx0,by);ctx.lineTo(lerp(bx0,bx1,t/DUR),by);ctx.stroke();
+  for(const S of SCENES){const x=lerp(bx0,bx1,S.a/DUR);ctx.fillStyle=rgba(t>=S.a?C.coral:C.cream,(t>=S.a?1:.35)*hud);ctx.fillRect(x-1,by-6,2,12)}
+  ctx.restore();
+}
+function drawGrain(t){
+  const g=grain[Math.floor(t*24)%4];ctx.save();ctx.globalAlpha=.045;ctx.globalCompositeOperation='overlay';
+  const ox=(Math.floor(t*24)*97)%256,oy=(Math.floor(t*24)*53)%256;
+  for(let y=-oy;y<H;y+=256)for(let x=-ox;x<W;x+=256)ctx.drawImage(g,x,y);
+  ctx.restore();
+}
+let VIG=null;
+function drawVignette(){
+  if(!VIG){VIG=ctx.createRadialGradient(W/2,H/2,H*.35,W/2,H/2,H*1.05);VIG.addColorStop(0,'rgba(0,0,0,0)');VIG.addColorStop(1,'rgba(0,0,0,.55)')}
+  ctx.fillStyle=VIG;ctx.fillRect(0,0,W,H);
+}
+function drawBackground(t){
+  const g=ctx.createRadialGradient(W/2,H*.45,0,W/2,H*.45,H*.95);
+  g.addColorStop(0,'#16121f');g.addColorStop(1,'#0a0910');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+}
+
+/* =====================================================================
+   01 — 2D-слой поверх шейдера: точка рождения и аннотации
+   ===================================================================== */
+function drawIntroOverlay(t){
+  // искра в самом начале
+  const d=pr(t,0,.18)*(1-pr(t,.35,.6));
+  if(d>0){ctx.save();ctx.fillStyle=rgba(C.coral,d);ctx.beginPath();ctx.arc(W/2,H/2,3+11*eOutBack(pr(t,0,.25)),0,TAU);ctx.fill();ctx.restore()}
+  // чертёжные аннотации вокруг формы
+  const a=eOutCubic(pr(t,.9,1.5))*(1-pr(t,2.35,2.7));
+  if(a>0){
+    ctx.save();ctx.strokeStyle=rgba(C.cream,.4*a);ctx.lineWidth=1;ctx.setLineDash([4,8]);
+    ctx.lineDashOffset=-t*40;ctx.beginPath();ctx.arc(W/2,H/2,410,-Math.PI/2,-Math.PI/2+TAU*a);ctx.stroke();ctx.setLineDash([]);
+    for(let i=0;i<60;i++){const ang=i/60*TAU+t*.15,r0=430,r1=i%5?438:450;
+      ctx.globalAlpha=a*(i/60<a?1:0);ctx.beginPath();ctx.moveTo(W/2+Math.cos(ang)*r0,H/2+Math.sin(ang)*r0);ctx.lineTo(W/2+Math.cos(ang)*r1,H/2+Math.sin(ang)*r1);ctx.stroke()}
+    ctx.globalAlpha=1;
+    // выноска
+    const lx=W/2+290,ly=H/2-300;
+    ctx.strokeStyle=rgba(C.coral,.8*a);ctx.beginPath();ctx.moveTo(W/2+170,H/2-150);ctx.lineTo(lx,ly);ctx.lineTo(lx+190*a,ly);ctx.stroke();
+    ctx.fillStyle=rgba(C.coral,a);ctx.beginPath();ctx.arc(W/2+170,H/2-150,4,0,TAU);ctx.fill();
+    ctx.font=`13px ${MONO}`;ctx.fillStyle=rgba(C.cream,.75*a);ctx.textAlign='left';
+    ctx.fillText('d = smin(sphere, blob[i], k = 0.42)',lx+8,ly-12);
+    ctx.fillText('96 шагов луча · френель · ACES',lx+8,ly+22);
+    ctx.restore();
+  }
+}
+function drawBurst(t){
+  const k=pr(t,3.0,3.5);if(k<=0||k>=1)return;
+  ctx.save();
+  ctx.fillStyle=rgba(C.cream,.55*Math.pow(1-pr(t,3.0,3.18),2));ctx.fillRect(0,0,W,H);
+  const r=lerp(280,1250,eOutExpo(k));
+  ctx.strokeStyle=rgba(C.coral,1-k);ctx.lineWidth=lerp(26,1,k);ctx.beginPath();ctx.arc(W/2,H/2,r,0,TAU);ctx.stroke();
+  ctx.strokeStyle=rgba(C.violet,.7*(1-k));ctx.lineWidth=lerp(8,1,k);ctx.beginPath();ctx.arc(W/2,H/2,r*.72,0,TAU);ctx.stroke();
+  ctx.restore();
+}
+
+/* =====================================================================
+   Финал
+   ===================================================================== */
+const FONT_END=`700 210px ${SANS}`;
+function layoutClaude(){
+  ctx.save();ctx.font=FONT_END;ctx.letterSpacing='-6px';
+  const chars=[...'Claude'],ws=chars.map(c=>ctx.measureText(c).width);
+  const total=ctx.measureText('Claude').width;ctx.restore();
+  const bl=H*.5+40;let x=W/2-total/2;const ls=[];
+  ctx.save();ctx.font=FONT_END;ctx.letterSpacing='-6px';
+  for(let i=0;i<chars.length;i++){const pre=ctx.measureText(chars.slice(0,i).join('')).width;ls.push({ch:chars[i],x:W/2-total/2+pre})}
+  ctx.restore();
+  CLAUDE={letters:ls,x0:W/2-total/2,w:total,bl,line:bl+46};
+}
+function drawEnd(t){
+  if(t<12.95)return;
+  // линия
+  if(t>=13.05){
+    ctx.save();ctx.strokeStyle=rgba(C.coral,1);ctx.lineWidth=3;ctx.lineCap='round';
+    const shrink=eInOutCubic(pr(t,13.9,14.5));
+    const cx=W/2,half=lerp(CLAUDE.w/2,70,shrink);
+    ctx.beginPath();ctx.moveTo(cx-half,CLAUDE.line);ctx.lineTo(cx+half,CLAUDE.line);ctx.stroke();ctx.restore();
+  }
+  ctx.save();ctx.font=FONT_END;ctx.letterSpacing='-6px';ctx.textBaseline='alphabetic';
+  ctx.beginPath();ctx.rect(0,CLAUDE.bl-200,W,240);ctx.clip();
+  CLAUDE.letters.forEach((L,i)=>{
+    const p=eOutExpo(pr(t,12.95+i*.055,12.95+i*.055+.7));
+    ctx.fillStyle=rgba(C.cream,1);ctx.fillText(L.ch,L.x,CLAUDE.bl+(1-p)*230);
+  });
+  ctx.restore();
+  const s=eOutCubic(pr(t,13.55,14.1));
+  ctx.save();ctx.textAlign='center';ctx.textBaseline='alphabetic';
+  ctx.font=`500 24px ${SANS}`;ctx.letterSpacing=`${lerp(16,7,s)}px`;ctx.fillStyle=rgba(C.cream,.82*s);
+  ctx.fillText('ФОРМА · ДВИЖЕНИЕ · ТИПОГРАФИКА · ФИЗИКА · ГЕНЕРАЦИЯ',W/2,CLAUDE.line+78+(1-s)*14);
+  const s2=eOutCubic(pr(t,13.95,14.45));
+  ctx.font=`14px ${MONO}`;ctx.letterSpacing='2px';ctx.fillStyle=rgba(C.cream,.48*s2);
+  ctx.fillText('один html-файл  ·  ноль готовых ассетов  ·  каждый пиксель — код',W/2,CLAUDE.line+124);
+  ctx.restore();
+}
+
+/* =====================================================================
+   Детерминированный кадр
+   ===================================================================== */
+const DT=1/480;
+let simT=0, inited=false;
+function reset(){
+  WORDS=[layoutWord('ДУМАЮ'),layoutWord('ПИШУ'),layoutWord('СТРОЮ')];
+  sampleTargets();layoutClaude();initParticles();initPhysics();
+  simT=0;window.__events=[];inited=true;
+}
+function advance(t){
+  if(!inited||t<simT-1e-9)reset();
+  while(simT+DT<=t+1e-9){
+    if(simT>=3.0&&simT<6.7)stepParticles(simT,DT);
+    if(simT>=8.5&&simT<11.5)stepPhysics(simT,DT);
+    simT+=DT;
+  }
+}
+function renderFrame(t){
+  t=clamp(t,0,DUR-1e-6);
+  advance(t);
+  renderGL(t);
+  ctx.clearRect(0,0,W,H);
+  if(t>=3.0)drawBackground(t);
+  if(t<3.0)drawIntroOverlay(t);
+  if(t>=3.0&&t<6.7)drawParticles(t);
+  drawBurst(t);
+  if(t>=5.5&&t<8.5){
+    drawSpecimen(t);
+    if(t>=6.2&&t<7.4)drawWord(WORDS[0],t,{tIn:null,tOut:7.05,solid:pr(t,6.22,6.55)});
+    if(t>=7.15&&t<8.0)drawWord(WORDS[1],t,{tIn:7.2,tOut:7.75});
+    if(t>=7.85)drawWord(WORDS[2],t,{tIn:7.9});
+  }
+  if(t>=8.5)drawSpecimen(t);
+  if(t>=8.5&&t<11)drawRopeAndLetters(t);
+  drawGenerative(t);
+  drawEnd(t);
+  drawVignette();
+  drawHUD(t);
+  drawGrain(t);
+  // мягкий уход в тень в самом конце
+  const fo=pr(t,14.7,15);if(fo>0){ctx.fillStyle=`rgba(5,4,8,${eInCubic(fo)*.9})`;ctx.fillRect(0,0,W,H)}
+}
+window.renderFrame=renderFrame;
+
+/* ---------- предпросмотр в браузере ---------- */
+function fit(){if(CAPTURE)return;const s=Math.min(innerWidth/W,innerHeight/H);stage.style.transform=`translate(${(innerWidth-W*s)/2}px,${(innerHeight-H*s)/2}px) scale(${s})`}
+addEventListener('resize',fit);fit();
+if(CAPTURE){document.getElementById('hint').remove()}
+else{
+  let t0=null,paused=false,pt=0;
+  addEventListener('keydown',e=>{if(e.code==='Space'){paused=!paused;t0=null;e.preventDefault()}});
+  addEventListener('click',()=>{pt=0;t0=null;inited=false});
+  const loop=now=>{if(!paused){if(t0===null)t0=now-pt*1000;pt=((now-t0)/1000)%DUR;if((now-t0)/1000>=DUR){t0=now;pt=0}renderFrame(pt)}requestAnimationFrame(loop)};
+  document.fonts.ready.then(()=>requestAnimationFrame(loop));
+}
+</script>
+</body>
+</html>
