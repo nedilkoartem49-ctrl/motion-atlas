@@ -1,9 +1,13 @@
 ---
 name: motion-atlas
-description: "Use when asked to create an animation or choose its style, including dynamic animations, motion graphics, cinematic video, kinetic typography, animated promos and showreels. Создание анимаций, выбор стиля, динамичные анимации, моушн, интро, промо, шоурилы и анимированные интерфейсы по мотивам UMBRA, Claude и Gemini Neon."
+description: "Use when asked to create an animation or choose its style, model or reasoning effort, including dynamic animations, motion graphics, cinematic video, kinetic typography, animated promos and showreels. Создание анимаций, выбор стиля, динамичные анимации, моушн, интро, промо, шоурилы и анимированные интерфейсы по мотивам UMBRA, Claude и Gemini Neon."
 ---
 
 # Motion Atlas
+
+## Модель и усилие
+
+В первом ответе на запрос анимации открой [правила рекомендации](MODELS.md). Вместе со стилем предложи основную модель и уровень рассуждения, объясни причину и кратко укажи варианты для GPT, Claude и Gemini. Учитывай задачу, предпочтения и доступные настройки. Если стиль уже выбран, всё равно дай совет. При изменении задачи обнови его. Уважай явный выбор пользователя и не переключай модели самостоятельно.
 
 ## Выбор стиля до начала работы
 
