@@ -2,6 +2,8 @@
 
 Три шоурила по 15 секунд с исходниками, раскадровками и рекомендациями для GPT, Claude и Gemini. Все видео в формате MP4, 1920 × 1080, 60 кадров/с, стерео. Для просмотра достаточно обычного видеоплеера.
 
+**Пользуетесь обычным ChatGPT?** [Настройка в браузере и на телефоне](chatgpt/README.md) · [Скачать компактный набор для чата](https://raw.githubusercontent.com/nedilkoartem49-ctrl/motion-atlas/main/chatgpt/Motion-Atlas-ChatGPT.zip). Внутри текст с таймкодами, три раскадровки и готовая инструкция. Python и терминал не нужны.
+
 | Работа | Что посмотреть | Материалы |
 | --- | --- | --- |
 | [UMBRA](motion-atlas/assets/umbra/reel.mp4) | Свет на металле, пролёты, переход через кольцо | [Кадры](motion-atlas/assets/umbra/frames.jpg) · [Python и GLSL](motion-atlas/assets/umbra/src/) |
@@ -14,11 +16,11 @@
 
 [Подробная таблица и критерии](motion-atlas/MODELS.md). Рекомендации не меняют настройки и не отправляют проект другим моделям.
 
-## Установка
+## Установка для Codex, Claude Code и Antigravity
 
 По умолчанию установщик подключает Codex. Чтобы также добавить правило в [Claude Code](https://code.claude.com/docs/en/memory) и [Gemini / Antigravity](https://antigravity.google/docs/rules/), добавьте к команде флаг `--all-assistants`. Например, в Windows выполните `py -3 install.py --all-assistants`. Общая библиотека хранится в одном экземпляре. Правила в `~/.claude/CLAUDE.md` и `~/.gemini/GEMINI.md` ссылаются на неё. Откройте новые чаты после установки.
 
-В веб-чатах без доступа к локальным файлам приложите SKILL.md, MODELS.md и MOTION.md из папки motion-atlas и попросите следовать им. Локальный установщик не меняет веб-аккаунты.
+Для обычного ChatGPT используйте [отдельную инструкцию](chatgpt/README.md). Локальный установщик не меняет веб-аккаунты.
 
 Распакуйте ZIP либо клонируйте репозиторий. Откройте терминал в папке с install.py. Нужен Python 3.9 или новее без дополнительных пакетов.
 
