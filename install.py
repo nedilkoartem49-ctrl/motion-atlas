@@ -11,7 +11,7 @@ start = "<!-- motion-atlas -->"
 end = "<!-- /motion-atlas -->"
 block = f"""{start}
 ## Motion Atlas
-Для динамичных анимаций, интро, промо и моушн-дизайна используй навык motion-atlas из `{dst.as_posix()}/SKILL.md`. Если стиль не указан, сочетай кинематографичный свет UMBRA, физику и типографику Claude Motion Portfolio и цветовые акценты Gemini Neon. Открой карту приёмов и подходящие раскадровки. Придумай своё движение для нового сюжета. Указания пользователя по стилю приоритетны.
+При создании анимации используй навык motion-atlas из `{dst.as_posix()}/SKILL.md`. Если стиль открыт, сначала спроси о предпочтениях, предложи наиболее подходящий вариант с объяснением, обсуди альтернативы и дождись выбора. Прежние предпочтения помогают дать рекомендацию. Последнее слово за пользователем. Если стиль уже задан или выбор прямо доверен тебе, приступай без повторного вопроса.
 {end}"""
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -30,6 +30,18 @@ if start in text or end in text:
 else:
     updated = text + ("\n\n" if text else "") + block + "\n"
 if dst.exists():
+    # The initial release differs only in SKILL.md. Preserve local edits.
+    previous = "9c3c0ec25f6e7543a547e9e26c74db701990f77a071c3b392c2a4be412e6dfc0"
+    entry = dst / "SKILL.md"
+    upgrade = entry.is_file() and digest(entry) == previous
+    if upgrade:
+        for name, expected in files.items():
+            if name != "SKILL.md" and digest(dst/name) != expected:
+                raise SystemExit(f"Modified file: {name}")
+        with tempfile.TemporaryDirectory(dir=dst) as tmp:
+            replacement = Path(tmp)/entry.name
+            shutil.copy2(src/entry.name, replacement)
+            replacement.replace(entry)
     verify(dst)
 else:
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -42,7 +54,12 @@ else:
         stage.rename(dst)
 if updated != text:
     if rules.exists():
-        with (home / "AGENTS.md.motion-atlas.bak").open("xb") as backup:
+        target = home / "AGENTS.md.motion-atlas.bak"
+        i = 0
+        while target.exists():
+            i += 1
+            target = home / f"AGENTS.md.motion-atlas.bak.{i}"
+        with target.open("xb") as backup:
             backup.write(rules.read_bytes())
     rules.write_text(updated,encoding="utf8")
-print("Motion Atlas ready:",dst)
+print("Motion Atlas ready:",dst)
